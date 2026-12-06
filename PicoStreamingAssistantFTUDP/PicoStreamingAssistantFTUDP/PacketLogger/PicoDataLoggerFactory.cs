@@ -1,13 +1,13 @@
-﻿using System.Text;
-
+using System.Text;
+using Microsoft.Extensions.Logging;
 using Pico4SAFTExtTrackingModule.PicoConnectors;
 
 namespace Pico4SAFTExtTrackingModule.PacketLogger;
 
 public sealed class PicoDataLoggerFactory
 {
-    public static PacketLogger<PxrFTInfo> Build(string path)
-        => new(path, new PicoDataExtractor());
+    public static PacketLogger<PxrFTInfo> Build(string path, ILogger? logger = null)
+        => new(path, new PicoDataExtractor(), logger);
 }
 
 file sealed class PicoDataExtractor : IDataExtractor<PxrFTInfo>

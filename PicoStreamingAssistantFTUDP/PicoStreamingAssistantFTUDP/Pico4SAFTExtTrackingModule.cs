@@ -84,7 +84,7 @@ public sealed partial class Pico4SAFTExtTrackingModule : ExtTrackingModule, IDis
 #if FILE_LOG
         if (Volatile.Read(ref _logger) is null)
         {
-            var packetLogger = PicoDataLoggerFactory.Build(LoggerPath);
+            var packetLogger = PicoDataLoggerFactory.Build(LoggerPath, _log.Immediate);
             if (Interlocked.CompareExchange(ref _logger, packetLogger, null) is null)
             {
                 if (Volatile.Read(ref _disposed) != 0)
