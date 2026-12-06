@@ -13,7 +13,7 @@ public sealed class ScalerLimiter(IBlendshapeScaler limiting) : IBlendshapeScale
     public static readonly float LOWER_LIMIT = -0.99f;
 
     public static float Filter(float val)
-        => float.Clamp(val, LOWER_LIMIT, UPPER_LIMIT);
+        => float.IsNaN(val) ? 0f : float.Clamp(val, LOWER_LIMIT, UPPER_LIMIT);
 
     public float EyeExpressionShapeScale(float val, EyeExpressions type)
         => Filter(limiting.EyeExpressionShapeScale(val, type));
