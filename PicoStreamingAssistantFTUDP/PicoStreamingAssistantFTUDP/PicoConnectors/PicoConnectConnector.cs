@@ -1,37 +1,34 @@
-﻿using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging;
 
 namespace Pico4SAFTExtTrackingModule.PicoConnectors;
 
 /// <summary>
-/// Connector class for PICO Connect
+/// Placeholder connector when PICO Connect or Business Streaming 2.x is not configured to use the legacy UDP protocol.
 /// </summary>
-/// <param name="logger"></param>
-public sealed partial class PicoConnectConnector(ILogger logger) : IPicoConnector
+public sealed partial class PicoConnectConnector(ILogger logger, PicoPrograms program) : IPicoConnector
 {
+    public PicoConnectConnector(ILogger logger) : this(logger, PicoPrograms.PicoConnect)
+    {
+    }
+
     public bool Connect()
     {
-        LogTodo();
+        string processName = GetProcessName();
+        LogUnsupportedProtocol(processName, $"%APPDATA%\\{processName}\\settings.json");
         return false;
     }
 
-    public ReadOnlySpan<float> GetBlendShapes()
-    {
-        return [];
-    }
+    public ReadOnlySpan<float> GetBlendShapes() => [];
 
-    public string GetProcessName()
-    {
-        return "PICO Connect";
-    }
+    public string GetProcessName() =>
+        program == PicoPrograms.BusinessStreaming ? "Business Streaming" : "PICO Connect";
 
     void IPicoConnector.Teardown()
     {
     }
 
-
-    [LoggerMessage(LogLevel.Information, """
-        PICO Connect module is still under development.
-        You may want to set `mergetype=2` in the PICO Connect config to use the old protocol. For more information check https://docs.vrcft.io/docs/hardware/pico4pe#pico-connect-beta-setup
-        """)]
-    private partial void LogTodo();
+    [LoggerMessage(
+        LogLevel.Warning,
+        "{process} is not configured for legacy face tracking. Set \"faceTrackingTransferProtocol\": 2 under \"lab\" in '{configPath}' and restart {process}. See https://docs.vrcft.io/docs/hardware/vr/pico/pico4pe")]
+    private partial void LogUnsupportedProtocol(string process, string configPath);
 }

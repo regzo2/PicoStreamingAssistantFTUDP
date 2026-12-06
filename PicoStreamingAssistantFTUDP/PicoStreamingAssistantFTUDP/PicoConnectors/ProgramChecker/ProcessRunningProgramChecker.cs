@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 
 namespace Pico4SAFTExtTrackingModule.PicoConnectors.ProgramChecker;
 
@@ -20,6 +20,15 @@ public sealed class ProcessRunningProgramChecker : IProgramChecker
             PicoPrograms.PicoConnect => "PICO Connect",
             _ => throw new ArgumentException($"Unexpected program to check: {program}"),
         };
-        return Process.GetProcessesByName(processName).Length > 0;
+        Process[] processes = Process.GetProcessesByName(processName);
+        try
+        {
+            return processes.Length > 0;
+        }
+        finally
+        {
+            foreach (Process process in processes)
+                process.Dispose();
+        }
     }
 }

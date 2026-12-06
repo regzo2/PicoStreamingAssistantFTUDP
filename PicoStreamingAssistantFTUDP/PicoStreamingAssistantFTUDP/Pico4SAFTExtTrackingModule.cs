@@ -1,14 +1,10 @@
-﻿using System.Diagnostics;
-using System.Diagnostics.CodeAnalysis;
-
+using System.Diagnostics;
 using Microsoft.Extensions.Logging;
-
 using Pico4SAFTExtTrackingModule.BlendshapeScaler;
 using Pico4SAFTExtTrackingModule.PacketLogger;
 using Pico4SAFTExtTrackingModule.PicoConnectors;
 using Pico4SAFTExtTrackingModule.PicoConnectors.ConfigChecker;
 using Pico4SAFTExtTrackingModule.PicoConnectors.ProgramChecker;
-
 using VRCFaceTracking;
 using VRCFaceTracking.Core.Library;
 using VRCFaceTracking.Core.Params.Data;
@@ -16,15 +12,35 @@ using VRCFaceTracking.Core.Params.Expressions;
 
 namespace Pico4SAFTExtTrackingModule;
 
-public sealed partial class Pico4SAFTExtTrackingModule(IPicoConnector? connector, IBlendshapeScaler? scaler) : ExtTrackingModule, IDisposable
+public sealed partial class Pico4SAFTExtTrackingModule : ExtTrackingModule, IDisposable
 {
+    private static readonly TimeSpan s_connectRetryDelay = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan s_updateRetryDelay = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan s_streamSilenceThreshold = TimeSpan.FromSeconds(5);
 
-    private bool _disposedValue = false;
-    private IPicoConnector? _connector = connector;
-    private IBlendshapeScaler? _scaler = scaler;
-    private PacketLogger<PxrFTInfo>? _logger = null;
+    private readonly TimeProvider _time;
+    private readonly LogThrottle _log;
+    private readonly Func<IPicoConnector?> _connectorFactory;
 
-    public static readonly string LoggerPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "VRCFaceTracking\\PICOLogs.csv");
+    private int _disposed;
+    private IPicoConnector? _connector;
+    private IBlendshapeScaler? _scaler;
+    private PacketLogger<PxrFTInfo>? _logger;
+
+    private string? _activeProcessName;
+    private long? _connectFailedAt;
+    private long? _updateFailedAt;
+    private long? _lastSampleAt;
+    private bool _waitingForStreamerLogged;
+    private bool _receivedAnySample;
+    private bool _streamSilent;
+    private long _consecutiveUpdateFailures;
+
+    public static readonly string LoggerPath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+        "VRCFaceTracking",
+        "PICOLogs.csv");
+
     public (bool Eye, bool Expression) TrackingState = (false, false);
 
     public override (bool SupportsEye, bool SupportsExpression) Supported { get; } = (true, true);
@@ -33,63 +49,160 @@ public sealed partial class Pico4SAFTExtTrackingModule(IPicoConnector? connector
     {
     }
 
-    [MemberNotNullWhen(true, nameof(_connector))]
-    private bool StreamerValidity()
+    public Pico4SAFTExtTrackingModule(IPicoConnector? connector, IBlendshapeScaler? scaler)
+        : this(connector, scaler, null, null)
     {
-        _connector = ConnectorFactory.Build(Logger, new ProcessRunningProgramChecker(), new ConfigChecker(Logger));
-        if (_connector is null)
-        {
-            LogErrorNoProcess();
-            return false;
-        }
+    }
 
-        LogProcessName(_connector.GetProcessName());
-        return true;
+    internal Pico4SAFTExtTrackingModule(
+        IPicoConnector? connector,
+        IBlendshapeScaler? scaler,
+        Func<IPicoConnector?>? connectorFactory,
+        TimeProvider? timeProvider)
+    {
+        _connector = connector;
+        _scaler = scaler;
+        _time = timeProvider ?? TimeProvider.System;
+        _log = new LogThrottle(() => Logger, _time);
+        _connectorFactory = connectorFactory ?? (() => ConnectorFactory.Build(
+            _log.Throttled,
+            new ProcessRunningProgramChecker(),
+            new ConfigChecker(_log.Throttled)));
     }
 
     public override (bool eyeSuccess, bool expressionSuccess) Initialize(bool eyeAvailable, bool expressionAvailable)
     {
         TrackingState = (eyeAvailable, expressionAvailable);
-        if (!StreamerValidity() || (eyeAvailable, expressionAvailable) is (false, false))
+        if ((!eyeAvailable && !expressionAvailable) || Volatile.Read(ref _disposed) != 0)
         {
-            LogWarningNoData();
+            LogWarningNoData(_log.Immediate);
             return (false, false);
         }
 
-        LogInitializing(_connector.GetProcessName());
-        /*while (!this.disposedValue && !*/
-        _connector.Connect()/*) Thread.Sleep(4_000)*/;
-
-        if (_disposedValue)
-        {
-            LogWarningNoConnection();
-            return (false, false);
-        }
-
-        _scaler = new FileBlendshapeScalerFactory().Build(Logger);
+        _scaler ??= new FileBlendshapeScalerFactory().Build(_log.Immediate);
 
 #if FILE_LOG
-        _logger = PicoDataLoggerFactory.Build(LoggerPath);
-        LogFileLogPath(LoggerPath);
+        if (Volatile.Read(ref _logger) is null)
+        {
+            var packetLogger = PicoDataLoggerFactory.Build(LoggerPath);
+            if (Interlocked.CompareExchange(ref _logger, packetLogger, null) is null)
+            {
+                if (Volatile.Read(ref _disposed) != 0)
+                    Interlocked.Exchange(ref _logger, null)?.Dispose();
+                else
+                    LogFileLogPath(_log.Immediate, LoggerPath);
+            }
+            else
+            {
+                packetLogger.Dispose();
+            }
+        }
 #endif
 
-
         ModuleInformation.Name = "Pico 4 Pro / Enterprise";
-
-        if (typeof(Pico4SAFTExtTrackingModule).Assembly.GetManifestResourceStream("pico-hmd.png") is { } stream)
+        if (ModuleInformation.StaticImages is null or { Count: 0 })
         {
-            if (ModuleInformation.StaticImages is null)
+            if (typeof(Pico4SAFTExtTrackingModule).Assembly.GetManifestResourceStream("pico-hmd.png") is { } stream)
                 ModuleInformation.StaticImages = [stream];
-            else
-                ModuleInformation.StaticImages.Add(stream);
+        }
+        else if (ModuleInformation.StaticImages[0] is { CanSeek: true } existing)
+        {
+            existing.Position = 0;
         }
 
         if (!TrackingState.Eye)
-            LogEyeReady();
+            LogEyeReady(_log.Immediate);
         if (!TrackingState.Expression)
-            LogExpressionReady();
+            LogExpressionReady(_log.Immediate);
 
         return TrackingState;
+    }
+
+    private bool TryConnect()
+    {
+        if (_connectFailedAt is { } failedAt && _time.GetElapsedTime(failedAt) < s_connectRetryDelay)
+        {
+            Thread.Sleep(100);
+            return false;
+        }
+
+        IPicoConnector? candidate = null;
+        try
+        {
+            candidate = _connectorFactory();
+            if (candidate is null)
+            {
+                if (!_waitingForStreamerLogged)
+                {
+                    _waitingForStreamerLogged = true;
+                    LogWaitingForStreamer(_log.Immediate);
+                }
+            }
+            else
+            {
+                string processName = candidate.GetProcessName();
+                if (Volatile.Read(ref _disposed) == 0 && candidate.Connect())
+                {
+                    _activeProcessName = processName;
+                    Interlocked.Exchange(ref _connector, candidate);
+                    if (Volatile.Read(ref _disposed) != 0)
+                    {
+                        ResetConnector();
+                        return false;
+                    }
+
+                    _connectFailedAt = null;
+                    _waitingForStreamerLogged = false;
+                    _receivedAnySample = false;
+                    _streamSilent = false;
+                    _lastSampleAt = null;
+                    _log.FlushAll();
+                    return true;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            LogConnectionFailed(_log.Throttled, ex);
+        }
+
+        SafeTeardown(candidate);
+        if (Volatile.Read(ref _disposed) == 0)
+        {
+            _connectFailedAt = _time.GetTimestamp();
+            Thread.Sleep(100);
+        }
+        return false;
+    }
+
+    private void ResetConnector() => SafeTeardown(Interlocked.Exchange(ref _connector, null));
+
+    private void SafeTeardown(IPicoConnector? connector)
+    {
+        if (connector is null)
+            return;
+
+        try { connector.Teardown(); }
+        catch (Exception ex) { LogCleanupFailed(_log.Throttled, ex); }
+    }
+
+    private void HandleUpdateFailure(Exception ex, bool receiving)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
+        _consecutiveUpdateFailures++;
+        if (receiving)
+        {
+            LogReceiveStageFailed(_log.Throttled, ex);
+            ResetConnector();
+        }
+        else
+        {
+            LogProcessingStageFailed(_log.Throttled, ex);
+        }
+
+        _updateFailedAt = _time.GetTimestamp();
     }
 
     private void UpdateEye(ReadOnlySpan<float> pxrShape, ref UnifiedSingleEyeData left, ref UnifiedSingleEyeData right)
@@ -196,24 +309,84 @@ public sealed partial class Pico4SAFTExtTrackingModule(IPicoConnector? connector
 
     public override void Update()
     {
-        Debug.Assert(_connector is not null);
-        if (Status != ModuleState.Active)
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
+        _log.FlushDueSummaries();
+
+        bool inBackoff = false;
+        if (_updateFailedAt is { } failedAt)
         {
+            if (_time.GetElapsedTime(failedAt) < s_updateRetryDelay)
+                inBackoff = true;
+            else
+                _updateFailedAt = null;
+        }
+
+        if (Status != ModuleState.Active || inBackoff)
+        {
+            if (_lastSampleAt is not null)
+                _lastSampleAt = _time.GetTimestamp();
+
             Thread.Sleep(100);
             return;
         }
 
-        try
+        IPicoConnector? connector = Volatile.Read(ref _connector);
+        if (connector is null)
         {
-            ReadOnlySpan<float> pxrShape = _connector.GetBlendShapes();
-            if (pxrShape.IsEmpty)
+            if (!TryConnect())
                 return;
 
-            if (_logger != null)
+            connector = Volatile.Read(ref _connector);
+            if (connector is null)
+                return;
+        }
+
+        ReadOnlySpan<float> pxrShape;
+        try
+        {
+            pxrShape = connector.GetBlendShapes();
+        }
+        catch (Exception ex)
+        {
+            HandleUpdateFailure(ex, receiving: true);
+            return;
+        }
+
+        if (pxrShape.IsEmpty)
+        {
+            if (_receivedAnySample && !_streamSilent &&
+                _lastSampleAt is { } lastSample &&
+                _time.GetElapsedTime(lastSample) >= s_streamSilenceThreshold)
             {
-                // legacy; PacketLogger#UpdateValue needs a PxrFTInfo; but we don't want to send that outside from the PicoConnector
+                _streamSilent = true;
+                LogStreamPaused(_log.Immediate, _activeProcessName ?? "PICO");
+            }
+            return;
+        }
+
+        long now = _time.GetTimestamp();
+        if (!_receivedAnySample)
+        {
+            _receivedAnySample = true;
+            if (_activeProcessName is not null)
+                LogReceivingData(_log.Immediate, _activeProcessName);
+        }
+        else if (_streamSilent)
+        {
+            _streamSilent = false;
+            LogStreamResumed(_log.Immediate, _activeProcessName ?? "PICO");
+        }
+        _lastSampleAt = now;
+
+        try
+        {
+            if (Volatile.Read(ref _logger) is { } packetLogger)
+            {
+                // PacketLogger#UpdateValue expects PxrFTInfo while IPicoConnector exposes only weights
                 PxrFTInfo data = PicoDataLoggerHelper.FillPxrFTInfo(pxrShape);
-                _logger.UpdateValue(data);
+                packetLogger.UpdateValue(data);
             }
 
             Span<UnifiedExpressionShape> unifiedShape = UnifiedTracking.Data.Shapes;
@@ -228,69 +401,78 @@ public sealed partial class Pico4SAFTExtTrackingModule(IPicoConnector? connector
 
             if (TrackingState.Expression)
                 UpdateExpression(pxrShape, unifiedShape);
+
+            if (_consecutiveUpdateFailures > 0)
+            {
+                long failures = _consecutiveUpdateFailures;
+                _consecutiveUpdateFailures = 0;
+                _updateFailedAt = null;
+                _log.FlushAll();
+                LogUpdateRecovered(_log.Immediate, failures);
+            }
         }
         catch (Exception ex)
         {
-            LogException(ex);
+            HandleUpdateFailure(ex, receiving: false);
         }
     }
 
     public override void Teardown() => Dispose();
 
-    private void Dispose(bool disposing)
-    {
-        if (_disposedValue)
-            return;
-
-        if (disposing)
-        {
-            _connector?.Teardown();
-            _connector = null;
-            _logger?.Dispose();
-            _logger = null;
-        }
-
-        _disposedValue = true;
-    }
-
-    // ~Pico4SAFTExtTrackingModule()
-    // {
-    //     Dispose(disposing: false);
-    // }
-
     public void Dispose()
     {
-        Dispose(disposing: true);
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
+
+        try
+        {
+            ResetConnector();
+            Interlocked.Exchange(ref _logger, null)?.Dispose();
+        }
+        finally
+        {
+            _log.FlushAll(clear: true);
+        }
+
         GC.SuppressFinalize(this);
     }
 
-    [LoggerMessage(LogLevel.Information, "Using {process}")]
-    private partial void LogProcessName(string process);
-
-    [LoggerMessage(LogLevel.Information, "Initializing {process} data stream.")]
-    private partial void LogInitializing(string process);
-
     [LoggerMessage(LogLevel.Information, "Using {path} path for PICO logs.")]
-    private partial void LogFileLogPath(string path);
+    private static partial void LogFileLogPath(ILogger logger, string path);
 
     [LoggerMessage(LogLevel.Information, "Eye tracking already in use, disabling eye data.")]
-    private partial void LogEyeReady();
+    private static partial void LogEyeReady(ILogger logger);
 
     [LoggerMessage(LogLevel.Information, "Expression Tracking already in use, disabling expression data.")]
-    private partial void LogExpressionReady();
+    private static partial void LogExpressionReady(ILogger logger);
 
     [LoggerMessage(LogLevel.Warning, "No data is usable, skipping initialization.")]
-    private partial void LogWarningNoData();
+    private static partial void LogWarningNoData(ILogger logger);
 
-    [LoggerMessage(LogLevel.Warning, "Module failed to establish a connection.")]
-    private partial void LogWarningNoConnection();
+    [LoggerMessage(LogLevel.Information, "No PICO streaming app detected yet; waiting for PICO Connect, Business Streaming, or Streaming Assistant.")]
+    private static partial void LogWaitingForStreamer(ILogger logger);
 
-    [LoggerMessage(LogLevel.Warning, "Unexpected exceptions")]
-    private partial void LogException(Exception exception);
+    [LoggerMessage(LogLevel.Information, "Receiving face tracking data from {process}.")]
+    private static partial void LogReceivingData(ILogger logger, string process);
 
-    [LoggerMessage(
-        LogLevel.Error,
-        "\"Streaming Assistant\", \"Business Streaming\" or \"PICO Connect\" process was not found. " +
-        "Please run the Streaming Assistant or PICO Connect before VRCFaceTracking.")]
-    private partial void LogErrorNoProcess();
+    [LoggerMessage(LogLevel.Information, "No face tracking data from {process} for 5s; keeping UDP listener active.")]
+    private static partial void LogStreamPaused(ILogger logger, string process);
+
+    [LoggerMessage(LogLevel.Information, "Face tracking data resumed from {process}.")]
+    private static partial void LogStreamResumed(ILogger logger, string process);
+
+    [LoggerMessage(LogLevel.Information, "Face tracking recovered after {count} failed update(s).")]
+    private static partial void LogUpdateRecovered(ILogger logger, long count);
+
+    [LoggerMessage(LogLevel.Warning, "Service discovery or connection attempt failed; retrying in 5s.")]
+    private static partial void LogConnectionFailed(ILogger logger, Exception exception);
+
+    [LoggerMessage(LogLevel.Warning, "Face tracking receive failed; rebuilding UDP listener in 1s.")]
+    private static partial void LogReceiveStageFailed(ILogger logger, Exception exception);
+
+    [LoggerMessage(LogLevel.Error, "Face tracking processing failed; keeping UDP listener and retrying in 1s.")]
+    private static partial void LogProcessingStageFailed(ILogger logger, Exception exception);
+
+    [LoggerMessage(LogLevel.Warning, "Failed to close previous PICO connector cleanly; continuing recovery.")]
+    private static partial void LogCleanupFailed(ILogger logger, Exception exception);
 }

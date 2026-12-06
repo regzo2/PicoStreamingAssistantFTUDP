@@ -1,4 +1,4 @@
-﻿using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging;
 
 using Pico4SAFTExtTrackingModule.PicoConnectors.ConfigChecker;
 using Pico4SAFTExtTrackingModule.PicoConnectors.ProgramChecker;
@@ -36,7 +36,7 @@ public static partial class ConnectorFactory
                     2 => new LegacyConnector(logger, PicoPrograms.BusinessStreaming), // using legacy protocol
 
                     // TODO is the protocol the same as PicoConnect? can we use the same connector (once it's implemented)?
-                    _ => new PicoConnectConnector(logger),// couldn't get / using latest protocol
+                    _ => new PicoConnectConnector(logger, PicoPrograms.BusinessStreaming), // couldn't get / using latest protocol
                 };
             }
             catch (Exception ex)
