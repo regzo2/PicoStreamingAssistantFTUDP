@@ -1,4 +1,4 @@
-﻿using System.IO.Abstractions;
+using System.IO.Abstractions;
 using System.Text.Json;
 
 using Microsoft.Extensions.Logging;
@@ -23,20 +23,15 @@ public sealed partial class FileBlendshapeScaler(ILogger logger, IFileSystem fil
         try
         {
             string stringifiedJson = fileSystem.File.ReadAllText(configPath);
-            JsonElement scales = JsonDocument.Parse(stringifiedJson).RootElement.GetProperty("scales");
+            using JsonDocument document = JsonDocument.Parse(stringifiedJson);
+            JsonElement scales = document.RootElement.GetProperty("scales");
             foreach (var jsonProperty in scales.EnumerateObject())
             {
-                LogDebugTryToParse(jsonProperty.Name);
                 if (Enum.TryParse<EyeExpressions>(jsonProperty.Name, out var eyeExpression))
-                {
-                    LogDebugMatchEyeExpression(jsonProperty.Name, jsonProperty.Value);
-                    _eyeScales.Add(eyeExpression, jsonProperty.Value.GetSingle());
-                }
+                    _eyeScales[eyeExpression] = jsonProperty.Value.GetSingle();
+
                 if (Enum.TryParse<UnifiedExpressions>(jsonProperty.Name, out var unifiedExpression))
-                {
-                    LogDebugMatchUnifiedExpression(jsonProperty.Name, jsonProperty.Value);
-                    _unifiedScales.Add(unifiedExpression, jsonProperty.Value.GetSingle());
-                }
+                    _unifiedScales[unifiedExpression] = jsonProperty.Value.GetSingle();
             }
             return true;
         }
@@ -202,18 +197,8 @@ public sealed partial class FileBlendshapeScaler(ILogger logger, IFileSystem fil
     ];
 
 
-    [LoggerMessage(LogLevel.Debug, "Trying to parse {property}...")]
-    private partial void LogDebugTryToParse(string property);
-
-    [LoggerMessage(LogLevel.Debug, "{property} matches as EyeExpression! Set its scaling to {value}")]
-    private partial void LogDebugMatchEyeExpression(string property, JsonElement value);
-
-    [LoggerMessage(LogLevel.Debug, "{property} matches as UnifiedExpression! Set its scaling to {value}")]
-    private partial void LogDebugMatchUnifiedExpression(string property, JsonElement value);
-
     [LoggerMessage(LogLevel.Error, "FileBlendshapeScaler.LoadConfigFile: Unexpected exceptions")]
     private partial void LogError(Exception exception);
-
 
     [LoggerMessage(LogLevel.Information, "Generating blendshape scaling config file...")]
     private partial void LogCreateConfigFile();

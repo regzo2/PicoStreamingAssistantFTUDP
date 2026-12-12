@@ -1,4 +1,4 @@
-﻿using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Moq;
 using Pico4SAFTExtTrackingModule.PicoConnectors.ConfigChecker;
@@ -47,6 +47,8 @@ public class ConnectorFactoryShould
 
         // assert
         Assert.AreEqual(typeof(PicoConnectConnector), got?.GetType());
+        Assert.AreEqual("PICO Connect", got?.GetProcessName());
+        Assert.IsFalse(got!.Connect());
     }
 
     [TestMethod]
@@ -134,6 +136,8 @@ public class ConnectorFactoryShould
 
         // assert
         Assert.AreEqual(typeof(PicoConnectConnector), got?.GetType());
+        Assert.AreEqual("Business Streaming", got?.GetProcessName());
+        Assert.IsFalse(got!.Connect());
     }
 
     [TestMethod]

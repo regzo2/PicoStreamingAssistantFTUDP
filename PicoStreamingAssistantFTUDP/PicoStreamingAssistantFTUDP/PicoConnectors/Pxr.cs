@@ -84,6 +84,10 @@ public enum BlendShapeIndex
     sil = 71
 };
 
+// Legacy PICO UDP wire layout: 16-byte TrackingDataHeader + 892-byte PxrFTInfo (908 bytes full).
+// LegacyConnector validates tracking_type == 2 and requires at least the 312-byte prefix
+// (header + timestamp + 72 float blendShapeWeight values); trailing fields and packet
+// fragmentation (multi_packet / current_packet_index) are unused.
 [StructLayout(LayoutKind.Sequential, Pack = 1)]
 public struct TrackingDataHeader
 {

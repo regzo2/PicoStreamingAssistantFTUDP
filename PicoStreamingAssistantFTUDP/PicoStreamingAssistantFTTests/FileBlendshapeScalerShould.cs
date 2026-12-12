@@ -143,4 +143,12 @@ public class FileBlendshapeScalerShould
 
         Assert.AreEqual(setting, got, 0.01);
     }
+
+    [TestMethod]
+    public void ClampInfiniteAndZeroOutNaNValues()
+    {
+        Assert.AreEqual(0f, ScalerLimiter.Filter(float.NaN));
+        Assert.AreEqual(ScalerLimiter.UPPER_LIMIT, ScalerLimiter.Filter(float.PositiveInfinity));
+        Assert.AreEqual(ScalerLimiter.LOWER_LIMIT, ScalerLimiter.Filter(float.NegativeInfinity));
+    }
 }
