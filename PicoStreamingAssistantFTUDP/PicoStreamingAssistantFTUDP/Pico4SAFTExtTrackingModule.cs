@@ -23,6 +23,7 @@ public sealed partial class Pico4SAFTExtTrackingModule(IPicoConnector? connector
     private IPicoConnector? _connector = connector;
     private IBlendshapeScaler? _scaler = scaler;
     private PacketLogger<PxrFTInfo>? _logger = null;
+    private ILogger logger => Logger;
 
     public static readonly string LoggerPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "VRCFaceTracking\\PICOLogs.csv");
     public (bool Eye, bool Expression) TrackingState = (false, false);
