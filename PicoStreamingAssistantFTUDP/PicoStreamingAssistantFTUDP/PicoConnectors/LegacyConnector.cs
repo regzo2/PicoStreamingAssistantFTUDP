@@ -27,6 +27,7 @@ public sealed partial class LegacyConnector : IPicoConnector
 
     private volatile int _ready; // 0 created 1 success -1 fail
     private volatile bool _success;
+    private bool _loggedOsc;
     private PxrFTInfo _data;
     private Task _task = Task.CompletedTask;
     private CancellationTokenSource? _cancellationTokenSource;
@@ -90,7 +91,7 @@ public sealed partial class LegacyConnector : IPicoConnector
     private async Task StartListening(CancellationToken cancellationToken)
     {
         Interlocked.Exchange(ref _ready, 0);
-        byte[] buffer = GC.AllocateUninitializedArray<byte>(s_packetSize * 2);
+        byte[] buffer = GC.AllocateUninitializedArray<byte>(Math.Max(s_packetSize * 2, 8192));
         IPEndPoint endPoint = new(IPAddress.Parse(IP_ADDRESS), PORT_NUMBER);
         using Socket socket = new(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
         socket.Bind(new IPEndPoint(IPAddress.Any, PORT_NUMBER));
@@ -144,6 +145,27 @@ public sealed partial class LegacyConnector : IPicoConnector
 
                 var span = buffer.AsSpan(..result.ReceivedBytes);
 
+                // Business Streaming 2.x protocol 2: OSC blendshapes on this same port.
+                if (OscBlendshapePacket.LooksLikeOsc(span))
+                {
+                    Span<float> weights = MemoryMarshal.CreateSpan(
+                        ref Unsafe.As<BlendShapeWeight, float>(ref _data.blendShapeWeight),
+                        Pxr.BLEND_SHAPE_NUMS);
+                    if (!OscBlendshapePacket.TryApply(span, weights))
+                        return false;
+
+                    if (!_loggedOsc)
+                    {
+                        _loggedOsc = true;
+                        LogOscStream();
+                    }
+
+                    return true;
+                }
+
+                if (span.Length < s_packetSize)
+                    return false;
+
                 // 0 copy cast
                 ref var tdh = ref MemoryMarshal.AsRef<TrackingDataHeader>(span);
                 if (tdh.tracking_type != 2)
@@ -184,6 +206,9 @@ public sealed partial class LegacyConnector : IPicoConnector
 
     [LoggerMessage(LogLevel.Debug, "Data was not sent within the timeout.")]
     private partial void LogDebugReceivePxrDataError(Exception exception);
+
+    [LoggerMessage(LogLevel.Information, "Receiving Business Streaming 2.x OSC blendshapes on UDP 29765.")]
+    private partial void LogOscStream();
 
     [LoggerMessage(LogLevel.Information, "Waiting for {process} data stream.")]
     private partial void LogWaiting(string process);
